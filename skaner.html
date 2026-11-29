@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Skaner Bramka</title>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <style>
+    :root { --bg: #0f1115; --card: #181b22; --accent: #6c5ce7; --text: #ffffff; --green: #16a34a; --crew: #d97706; --red: #dc2626; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 16px; }
+    .box { width: 100%; max-width: 440px; background: var(--card); border-radius: 16px; padding: 18px; border: 1px solid #262a35; }
+    input, button { width: 100%; padding: 14px; margin-top: 8px; margin-bottom: 12px; border-radius: 10px; border: 1px solid #2f3542; background: #12141a; color: #fff; font-size: 16px; }
+    button { background: var(--accent); border: none; font-weight: 700; cursor: pointer; }
+    .hidden { display: none !important; }
+    #reader { width: 100%; border-radius: 12px; overflow: hidden; background: #000; }
+
+    #resultOverlay {
+      position: fixed; inset: 0; z-index: 999; display: flex; flex-direction: column;
+      justify-content: center; align-items: center; text-align: center; padding: 24px;
+    }
+    .res-ok { background: var(--green); }
+    .res-crew { background: var(--crew); }
+    .res-err { background: var(--red); }
+    #resultOverlay h1 { font-size: 34px; margin: 0 0 12px 0; }
+    #resultOverlay .name { font-size: 28px; font-weight: 800; background: rgba(0,0,0,0.25); padding: 12px 20px; border-radius: 12px; margin: 10px 0; }
+    #resultOverlay .details { font-size: 18px; opacity: 0.96; margin-bottom: 28px; }
+    #nextScanBtn { background: #ffffff; color: #000000; font-size: 20px; padding: 18px; max-width: 320px; border-radius: 14px; }
+  </style>
+</head>
+<body>
+
+  <div id="loginBox" class="box">
+    <h2 style="margin-top:0;">Logowanie Bramka</h2>
+    <input type="email" id="email" placeholder="E-mail bramki" />
+    <input type="password" id="password" placeholder="Hasło" />
+    <input type="text" id="promoterName" placeholder="Twoje imię / ksywka (np. Tomek)" />
+    <button id="loginBtn">Wejdź na bramkę</button>
+    <p id="loginErr" style="color:#ff6b81; margin:0;"></p>
+  </div>
+
+  <div id="scannerBox" class="box hidden">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+      <span>Promotor: <strong id="activePromoter" style="color:#a29bfe;"></strong></span>
+      <button id="logoutBtn" style="width:auto; padding:6px 12px; margin:0; background:#2f3542; font-size:13px;">Wyloguj</button>
+    </div>
+    <div id="reader"></div>
+    <p style="text-align:center; color:#8e95a5; font-size:14px; margin-bottom:0;">Skieruj aparat na kod QR uczestnika lub ekipy</p>
+  </div>
+
+  <div id="resultOverlay" class="hidden">
+    <h1 id="resTitle">OK</h1>
+    <div id="resName" class="name"></div>
+    <div id="resDetails" class="details"></div>
+    <button id="nextScanBtn">SKANUJ KOLEJNY KOD</button>
+  </div>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+  import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+  import { getFirestore, doc, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyA3XL-5Cy5kAOqTn1N13mDE2s4de3AUFRk",
+    authDomain: "kopernik-charytatywny.firebaseapp.com",
+    projectId: "kopernik-charytatywny",
+    storageBucket: "kopernik-charytatywny.firebasestorage.app",
+    messagingSenderId: "88669001006",
+    appId: "1:88669001006:web:a6376bf0d432d9adc316bf"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+
+  let html5QrCode = null;
+  let isProcessing = false;
+
+  const savedName = localStorage.getItem("promoterName");
+  if (savedName) document.getElementById("promoterName").value = savedName;
+
+  document.getElementById("loginBtn").onclick = async () => {
+    const email = document.getElementById("email").value.trim();
+    const pass = document.getElementById("password").value;
+    const pName = document.getElementById("promoterName").value.trim();
+
+    if (!pName) {
+      document.getElementById("loginErr").textContent = "Wpisz swoje imię przed zalogowaniem!";
+      return;
+    }
+    localStorage.setItem("promoterName", pName);
+
+    try {
+      await signInWithEmailAndPassword(auth, email, pass);
+    } catch (e) {
+      document.getElementById("loginErr").textContent = "Błąd logowania: " + e.message;
+    }
+  };
+
+  document.getElementById("logoutBtn").onclick = async () => {
+    if (html5QrCode) {
+      try { await html5QrCode.stop(); } catch (_) {}
+    }
+    await signOut(auth);
+  };
+
+  onAuthStateChanged(auth, (user) => {
+    if (user) {
+      const pName = localStorage.getItem("promoterName") || user.email;
+      document.getElementById("activePromoter").textContent = pName;
+      document.getElementById("loginBox").classList.add("hidden");
+      document.getElementById("scannerBox").classList.remove("hidden");
+      startScanner();
+    } else {
+      document.getElementById("loginBox").classList.remove("hidden");
+      document.getElementById("scannerBox").classList.add("hidden");
+    }
+  });
+
+  function startScanner() {
+    html5QrCode = new Html5Qrcode("reader");
+    html5QrCode.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 250, height: 250 } },
+      onScanSuccess
+    ).catch(() => {
+      alert("Brak dostępu do kamery. Wejdź przez link HTTPS (GitHub Pages) i zezwól na użycie aparatu.");
+    });
+  }
+
+  async function onScanSuccess(decodedText) {
+    if (isProcessing) return;
+    isProcessing = true;
+
+    const ticketId = decodedText.trim();
+    const promoter = localStorage.getItem("promoterName") || "Bramka";
+
+    if (!ticketId || ticketId.includes("/")) {
+      showResult("err", "NIEPRAWIDŁOWY KOD", "—", "To nie jest kod z naszego systemu.");
+      return;
+    }
+
+    try {
+      const ticketRef = doc(db, "tickets", ticketId);
+
+      const result = await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(ticketRef);
+        if (!snap.exists()) {
+          return { ok: false, reason: "NOT_FOUND" };
+        }
+        const data = snap.data();
+        if (data.status !== "active") {
+          return { ok: false, reason: "ALREADY_USED", data };
+        }
+        transaction.update(ticketRef, {
+          status: "used",
+          scannedAt: serverTimestamp(),
+          scannedBy: promoter
+        });
+        return { ok: true, data };
+      });
+
+      if (result.ok) {
+        const isCrew = result.data.tier === "EKIPA";
+        if (navigator.vibrate) navigator.vibrate(150);
+        showResult(
+          isCrew ? "crew" : "ok",
+          isCrew ? "WCHODZI // EKIPA ✓" : "WCHODZI ✓",
+          result.data.ownerName,
+          `Typ: ${result.data.tier}`
+        );
+      } else if (result.reason === "ALREADY_USED") {
+        if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+        const d = result.data;
+        const when = d.scannedAt ? new Date(d.scannedAt.seconds * 1000).toLocaleTimeString("pl-PL", {hour: '2-digit', minute:'2-digit', second:'2-digit'}) : "przed chwilą";
+        showResult("err", "KOD ZUŻYTY ✕", d.ownerName, `Już wszedł o ${when} (${d.scannedBy || "?"})`);
+      } else {
+        if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+        showResult("err", "BRAK W BAZIE ✕", "Nieprawidłowy QR", "Taki kod nie istnieje w systemie.");
+      }
+    } catch (e) {
+      showResult("err", "BŁĄD SIECI / BAZY", "Sprawdź internet", e.message);
+    }
+  }
+
+  function showResult(mode, title, name, details) {
+    const overlay = document.getElementById("resultOverlay");
+    overlay.className = mode === "ok" ? "res-ok" : (mode === "crew" ? "res-crew" : "res-err");
+    document.getElementById("resTitle").textContent = title;
+    document.getElementById("resName").textContent = name;
+    document.getElementById("resDetails").textContent = details;
+    overlay.classList.remove("hidden");
+  }
+
+  document.getElementById("nextScanBtn").onclick = () => {
+    document.getElementById("resultOverlay").classList.add("hidden");
+    setTimeout(() => { isProcessing = false; }, 400);
+  };
+</script>
+</body>
+</html>
